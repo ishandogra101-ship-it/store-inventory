@@ -1,4 +1,4 @@
-import { makeSeed, WAREHOUSES } from './seed.js?v=2';
+import { makeSeed, WAREHOUSES } from './seed.js?v=3';
 const KEY = 'store-inventory-demo-v1';
 export let S;
 export let storageOk = true;

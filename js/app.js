@@ -1,6 +1,6 @@
-import { WAREHOUSES as W, CATEGORIES, COMPANY, stepFor } from './seed.js?v=2';
-import * as db from './store.js?v=2';
-import { total, status, getItem, whName, norm, round, mismatches } from './store.js?v=2';
+import { WAREHOUSES as W, CATEGORIES, COMPANY, stepFor } from './seed.js?v=3';
+import * as db from './store.js?v=3';
+import { total, status, getItem, whName, norm, round, mismatches } from './store.js?v=3';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const main = $('#main');
@@ -29,7 +29,8 @@ function toast(text, action, fn) {
   const t = document.createElement('div'); t.className = 'toast';
   t.innerHTML = `<span>${esc(text)}</span>`;
   if (action) { const b = document.createElement('button'); b.textContent = action; b.onclick = () => { t.remove(); fn(); }; t.append(b); }
-  $('#toasts').replaceChildren(t);
+  const box = $('#toasts'); box.replaceChildren(t);
+  if (box.showPopover) { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); }
   setTimeout(() => t.remove(), action ? 8000 : 4000);
 }
 function openDialog(cls, html, label) {
@@ -110,81 +111,83 @@ function search(items, q) {
 
 /* ---------- Stock ---------- */
 const F = { view: 'all', q: '', wh: '', cat: '', sort: 'status', dir: 1 };
-const RANK = { out: 0, low: 1, ok: 3 };
-const lastMove = () => { const m = {}; for (const x of db.S.moves) if (!m[x.itemId] || x.at > m[x.itemId]) m[x.itemId] = x.at; return m; };
-const statusText = { out: 'Out of stock', low: 'Below reorder level', ok: 'In stock' };
-const rank = i => status(i) === 'ok' && mismatches(i.id).length ? 2 : RANK[status(i)];
-const SORTS = { name: 'Name', code: 'Code', category: 'Category', har: W[0].name, mil: W[1].name, nor: W[2].name, total: 'Total', reorder: 'Reorder level', status: 'Status', last: 'Last movement' };
+const statusText = { out: 'Out of stock', low: 'Running low', ok: 'In stock' };
+const toOrder = i => status(i) !== 'ok';
+const isOff = i => mismatches(i.id).length > 0;
+const rank = i => ({ out: 0, low: 1 })[status(i)] ?? (isOff(i) ? 2 : 3);
 
 function stockRows() {
-  const last = lastMove();
   let list = search(db.S.items, F.q).filter(i => (!F.wh || F.wh in i.stock) && (!F.cat || i.category === F.cat));
-  const n = { all: list.length, low: 0, out: 0, off: 0 };
-  for (const i of list) { const s = status(i); if (s !== 'ok') n[s]++; if (mismatches(i.id).length) n.off++; }
-  if (F.view === 'off') list = list.filter(i => mismatches(i.id).length);
-  else if (F.view !== 'all') list = list.filter(i => status(i) === F.view);
-  const val = { name: i => i.name, code: i => i.code, category: i => i.category, total, reorder: i => i.reorder, status: rank, last: i => last[i.id] ?? 0 }[F.sort] ?? (i => i.stock[F.sort] ?? -1);
+  const n = { all: list.length, order: list.filter(toOrder).length, off: list.filter(isOff).length };
+  if (F.view === 'order') list = list.filter(toOrder);
+  if (F.view === 'off') list = list.filter(isOff);
+  const val = { name: i => i.name, total, reorder: i => i.reorder, status: rank, site: i => i.stock[F.wh] ?? 0 }[F.sort];
   list.sort((a, b) => { const x = val(a), y = val(b); return (typeof x === 'string' ? x.localeCompare(y) : x - y) * F.dir || a.name.localeCompare(b.name); });
-  return { list, n, last };
+  return { list, n };
 }
 function stockView() {
-  const th = (k, label, cls = '') => `<th scope="col" class="${cls}" data-th="${k}"><button type="button" data-sort="${k}">${label}</button></th>`;
   main.innerHTML = `
-  <div class="head"><div><h1>Stock</h1><p>${COMPANY}, ${plural(db.S.items.length, 'item')} in ${W.length} warehouses</p></div>
-    <div class="row not-s"><button class="btn" data-act="csv-stock">Download CSV</button><a class="btn main" href="#/count">Count stock</a></div></div>
-  <div class="views" role="group" aria-label="Show"></div>
+  <div class="head"><div><h1>Stock</h1><p id="sum"></p></div>
+    <div class="row"><button class="btn" data-act="issue">Issue stock</button><button class="btn main" data-act="receive">Receive stock</button></div></div>
   <div class="tools">
-    <input class="in search" id="q" type="search" placeholder="Search name, code or supplier" aria-label="Search stock" value="${esc(F.q)}">
+    <input class="in search" id="q" type="search" placeholder="Search for an item" aria-label="Search for an item" value="${esc(F.q)}">
     <select class="in" id="f-wh" aria-label="Warehouse">${options(whOptions, F.wh, 'All warehouses')}</select>
     <select class="in" id="f-cat" aria-label="Category">${options(categories(), F.cat, 'All categories')}</select>
-    <select class="in sortsel" id="f-sort" aria-label="Sort by">${Object.entries(SORTS).map(([k, l]) => `<option value="${k}">Sort: ${esc(l)}</option>`).join('')}</select>
   </div>
-  <table class="stock-t list"><caption class="sr">Stock by item. Choose a column heading to sort.</caption><thead><tr>
-    ${th('name', 'Item')}${th('code', 'Code', 'c-code')}${th('category', 'Category', 'c-cat')}${W.map(w => th(w.id, w.short, 'num')).join('')}${th('total', 'Total', 'num')}<th scope="col">Unit</th>${th('reorder', 'Reorder level', 'num')}<th scope="col" class="c-lvl">Level</th>${th('status', 'Status')}${th('last', 'Last moved', 'c-last')}
-  </tr></thead><tbody></tbody></table><div id="none"></div>`;
+  <div class="views" role="group" aria-label="Show"></div>
+  <table class="stock-t list"><caption class="sr">Stock by item. Choose a column heading to sort.</caption><thead></thead><tbody></tbody></table><div id="none"></div>
+  <p class="foot"><button class="link" data-act="csv-stock">Download this list as CSV</button></p>`;
   $('#q').oninput = e => { F.q = e.target.value; drawStock(); };
-  $('#f-wh').onchange = e => { F.wh = e.target.value; drawStock(); };
+  $('#f-wh').onchange = e => { F.wh = e.target.value; if (F.sort === 'site') F.sort = 'status'; drawStock(); };
   $('#f-cat').onchange = e => { F.cat = e.target.value; drawStock(); };
-  $('#f-sort').onchange = e => { F.sort = e.target.value; F.dir = ['total', 'last', 'har', 'mil', 'nor', 'reorder'].includes(F.sort) ? -1 : 1; drawStock(); };
   $('.stock-t thead').onclick = e => {
     const k = e.target.closest('[data-sort]')?.dataset.sort; if (!k) return;
     if (F.sort === k) F.dir *= -1; else { F.sort = k; F.dir = 1; }
-    drawStock();
+    drawStock(); $(`[data-sort=${k}]`).focus({ preventScroll: true });
   };
-  $('.views').onclick = e => { const b = e.target.closest('[data-view]'); if (b) { F.view = b.dataset.view; drawStock(); } };
+  $('.views').onclick = e => { const k = e.target.closest('[data-view]')?.dataset.view; if (k) { F.view = k; drawStock(); $(`[data-view=${k}]`).focus({ preventScroll: true }); } };
   const body = $('.stock-t tbody');
-  body.onclick = e => { const r = e.target.closest('tr'); if (r) itemPanel(r.dataset.id); };
+  body.onclick = e => {
+    const r = e.target.closest('tr[data-id]'); if (!r) return;
+    e.target.dataset.move ? movePanel(e.target.dataset.move, r.dataset.id) : itemPanel(r.dataset.id);
+  };
   body.onkeydown = e => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const r = e.target.closest('tr'), n = e.key === 'ArrowDown' ? r.nextElementSibling : r.previousElementSibling;
-    if (n) { e.preventDefault(); $('.name', n).focus(); }
+    const all = $$('.name', body), n = all[all.indexOf($('.name', e.target.closest('tr'))) + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (n) { e.preventDefault(); n.focus(); }
   };
   drawStock(true);
 }
-function stockCells(i, last) {
+function stockCells(i) {
   const s = status(i), t = total(i), off = mismatches(i.id);
   const pct = s === 'out' ? 0 : i.reorder ? Math.min(100, t / i.reorder * 50) : 100;
-  return `<td class="s-left r1"><button type="button" class="name">${esc(i.name)}</button><span class="sites">${W.filter(w => w.id in i.stock).map(w => `${esc(w.short)} ${fmt(i.stock[w.id])}`).join(' · ')}</span></td>
-  <td class="c-code muted hide-s">${esc(i.code)}</td><td class="muted hide-s c-cat">${esc(i.category)}</td>
-  ${W.map(w => `<td class="num hide-s ${F.wh === w.id ? 'on' : F.wh ? 'dim' : ''}">${w.id in i.stock ? fmt(i.stock[w.id]) : '<span class="dim" title="Not kept here">–</span>'}</td>`).join('')}
-  <td class="num tot s-right r1">${fmt(t)}<span class="unit only-s"> ${esc(i.unit)}</span></td><td class="muted hide-s u">${esc(i.unit)}</td>
-  <td class="num hide-s">${i.reorder ? fmt(i.reorder) : '<span class="dim">–</span>'}</td>
+  return `<td class="s-left r1"><button type="button" class="name">${esc(i.name)}</button><span class="under">${esc(i.category)}</span></td>
+  ${F.wh ? `<td class="num hide-s">${fmt(i.stock[F.wh])}</td>` : ''}
+  <td class="num s-right r1"><span class="tot">${fmt(t)}</span> <span class="unit">${esc(i.unit)}</span></td>
   <td class="hide-s c-lvl"><span class="lvl ${s}" aria-hidden="true"><i style="width:${pct}%"></i>${i.reorder ? '<u></u>' : ''}</span></td>
-  <td class="s-full">${s === 'ok' && off.length ? '' : `<span class="st-${s}">${statusText[s]}</span>`}${off.length ? `<span class="st-low" title="${off.map(c => `${esc(whName(c.wh))}: counted ${fmt(c.counted)}, system ${fmt(c.expected)}`).join('. ')}">${s === 'ok' ? 'Count' : ', count'} off by ${off.map(c => signed(round(c.counted - c.expected))).join(', ')}</span>` : ''}</td>
-  <td class="c-last muted hide-s">${last[i.id] ? when(last[i.id]).replace(/ \d\d:\d\d$/, '') : '–'}</td>`;
+  <td class="num muted hide-s">${i.reorder ? fmt(i.reorder) : '–'}</td>
+  <td class="s-full"><span class="st st-${s}">${statusText[s]}</span>${off.length ? `<span class="under st-low">Last count ${off.map(c => signed(round(c.counted - c.expected))).join(', ')}</span>` : ''}</td>
+  <td class="acts-c hide-s">${t > 0 ? `<button type="button" class="ghost" data-move="issue" aria-label="Issue ${esc(i.name)}">Issue</button>` : ''}<button type="button" class="ghost" data-move="receive" aria-label="Receive ${esc(i.name)}">Receive</button></td>`;
 }
 function drawStock(first) {
   const body = $('.stock-t tbody'); if (!body) return;
-  const { list, n, last } = stockRows();
-  $('.views').innerHTML = [['all', 'All<span class="long"> items</span>', n.all], ['low', 'Below reorder<span class="long"> level</span>', n.low], ['out', 'Out of stock', n.out], ['off', 'Count<span class="long"> does not match</span><span class="only-s"> off</span>', n.off]]
-    .map(([k, l, c]) => `<button type="button" data-view="${k}" class="${c && (k === 'out' || k === 'low') ? k : k === 'off' && c ? 'low' : ''}" aria-pressed="${F.view === k}">${l}<b>${c}</b></button>`).join('');
-  if (document.activeElement === document.body && !first) $(`[data-view=${F.view}]`).focus({ preventScroll: true });
-  $$('[data-th]').forEach(th => th.dataset.th === F.sort ? th.setAttribute('aria-sort', F.dir > 0 ? 'ascending' : 'descending') : th.removeAttribute('aria-sort'));
-  $('#f-sort').value = F.sort;
-  const old = new Map($$('tr', body).map(r => [r.dataset.id, r])), move = !first && !calm();
+  const { list, n } = stockRows();
+  const need = db.S.items.filter(toOrder).length, off = db.S.items.filter(isOff).length;
+  $('#sum').textContent = `${need ? `${plural(need, 'item needs', 'items need')} ordering` : 'Nothing needs ordering'}${off ? `, and ${plural(off, 'count does', 'counts do')} not match` : ''}.`;
+  $('.views').innerHTML = [['all', 'All<span class="long"> items</span>', n.all], ['order', 'Needs ordering', n.order], ['off', 'Count<span class="long"> does not match</span><span class="only-s"> off</span>', n.off]]
+    .map(([k, l, c]) => `<button type="button" data-view="${k}" aria-pressed="${F.view === k}">${l} <b>${c}</b></button>`).join('');
+  const th = (k, label, cls = '') => `<th scope="col" class="${cls}" ${F.sort === k ? `aria-sort="${F.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-sort="${k}">${esc(label)}</button></th>`;
+  $('.stock-t thead').innerHTML = `<tr>${th('name', 'Item')}${F.wh ? th('site', `At ${whName(F.wh)}`, 'num') : ''}${th('total', 'In stock', 'num')}<th class="c-lvl"><span class="sr">Level</span></th>${th('reorder', 'Reorder at', 'num')}${th('status', 'Status')}<th scope="col"><span class="sr">Actions</span></th></tr>`;
+  const old = new Map($$('tr[data-id]', body).map(r => [r.dataset.id, r])), move = !first && !calm();
   const before = new Map(); if (move) old.forEach((r, id) => before.set(id, r.getBoundingClientRect().top));
-  const rows = list.map(i => { const r = old.get(i.id) ?? document.createElement('tr'); r.dataset.id = i.id; r.innerHTML = stockCells(i, last); return r; });
-  body.replaceChildren(...rows);
+  const rows = list.map(i => { const r = old.get(i.id) ?? document.createElement('tr'); r.dataset.id = i.id; r.innerHTML = stockCells(i); return r; });
+  const out = [...rows];
+  if (F.sort === 'status' && F.dir > 0 && F.view === 'all') {
+    const group = text => { const g = document.createElement('tr'); g.className = 'group'; g.innerHTML = `<th scope="rowgroup" colspan="7">${text}</th>`; return g; };
+    const at = [list.findIndex(toOrder), list.findIndex(i => rank(i) === 2), list.findIndex(i => rank(i) === 3)], names = ['Needs ordering', 'Count does not match', 'Everything else'];
+    if (at[0] >= 0 || at[1] >= 0) for (const k of [2, 1, 0]) if (at[k] >= 0) out.splice(at[k], 0, group(names[k]));
+  }
+  body.replaceChildren(...out);
   if (move) {
     const tops = rows.map(r => r.getBoundingClientRect().top), h = innerHeight;
     rows.forEach((r, k) => {
@@ -194,12 +197,12 @@ function drawStock(first) {
       else if (Math.abs(from - tops[k]) > 1) r.animate([{ transform: `translateY(${Math.max(-h, Math.min(h, from - tops[k]))}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)' });
     });
   }
-  for (const r of rows) if (changed.has(r.dataset.id)) $$('td', r).forEach(td => td.animate([{ backgroundColor: '#cfe0ff' }, { backgroundColor: '#cfe0ff', offset: .4 }, { backgroundColor: 'transparent' }], { duration: 2200 }));
+  for (const r of rows) if (changed.has(r.dataset.id)) $$('td', r).forEach(td => td.animate([{ backgroundColor: '#d6e4ff' }, { backgroundColor: '#d6e4ff', offset: .4 }, { backgroundColor: 'transparent' }], { duration: 2200 }));
   changed.clear();
   $('.stock-t').hidden = !list.length;
   $('#none').innerHTML = list.length ? '' : !db.S.items.length
     ? '<div class="empty"><strong>No items yet</strong><p>Add your first item on the <a href="#/items">Items</a> screen.</p></div>'
-    : `<div class="empty"><strong>${F.q || F.wh || F.cat || F.view === 'all' ? 'No items match' : 'Nothing here right now'}</strong><p><button class="link" data-act="clear">Show all items</button></p></div>`;
+    : `<div class="empty"><strong>${F.q || F.wh || F.cat ? 'No items match' : 'Nothing here right now'}</strong><p><button class="link" data-act="clear">Show all items</button></p></div>`;
 }
 
 /* ---------- Item panel ---------- */
@@ -225,7 +228,7 @@ function itemPanel(id) {
     d.innerHTML = `<div class="p-top"><div><h2>${esc(i.name)}</h2><p class="muted">${esc(i.code)}, ${esc(i.category)}</p></div><button class="btn small" data-close>Close</button></div>
     <div class="p-body"><p class="big">${fmt(total(i))} <span class="muted" style="font-size:15px;font-weight:400;letter-spacing:0">${esc(i.unit)}</span></p>
     <p class="st-${s}">${statusText[s]}${i.reorder ? `<span class="muted" style="font-weight:400">, reorder level ${fmt(i.reorder)}</span>` : ''}</p>
-    <div class="row" style="margin-top:14px"><a class="btn main go" href="#/receive?item=${id}">Receive</a><a class="btn go" href="#/issue?item=${id}">Issue</a><button class="btn" data-edit>Edit item</button></div>
+    <div class="row" style="margin-top:14px"><button class="btn main" data-go="receive">Receive</button><button class="btn" data-go="issue">Issue</button><button class="btn" data-edit>Edit item</button></div>
     ${mismatches(id).map(c => `<div class="notebox"><p><strong>Count does not match at ${esc(whName(c.wh))}.</strong> ${esc(c.by)} counted ${fmt(c.counted)}, the system had ${fmt(c.expected)}.</p>
       <div class="row"><button class="btn small" data-use="${c.id}">Use counted quantity</button><button class="btn small" data-keep="${c.id}">Keep system quantity</button></div></div>`).join('')}
     <h3>By warehouse</h3><table><thead><tr><th scope="col">Warehouse</th><th scope="col" class="num">Quantity</th><th scope="col">Last counted</th></tr></thead><tbody>
@@ -237,11 +240,11 @@ function itemPanel(id) {
   };
   draw();
   d.addEventListener('click', async e => {
-    const go = e.target.closest('.go'), t = e.target;
-    if (go) d.close2();
+    const t = e.target;
+    if (t.dataset.go) { d.close2(); movePanel(t.dataset.go, id); }
     if (t.dataset.use || t.dataset.keep) { settle(t.dataset.use || t.dataset.keep, !!t.dataset.use); draw(); $('[data-close]', d).focus(); }
     if (t.matches('[data-edit]')) { d.close2(); itemForm(id); }
-    if (t.matches('[data-all]')) { d.close2(); Object.assign(M, { q: i.name, type: '', wh: '', from: '', to: '', n: 100 }); location.hash = '#/movements'; }
+    if (t.matches('[data-all]')) { d.close2(); Object.assign(M, { q: i.name, type: '', wh: '', days: '', n: 100 }); location.hash = '#/movements'; }
   });
 }
 function settle(id, use) {
@@ -259,61 +262,57 @@ const setErr = (form, name, text) => {
 };
 const parseQty = v => { const n = round(parseFloat(String(v).replace(',', '.'))); return n > 0 && n <= 1e6 ? n : null; };
 const field = (name, label, control, hint = '') => `<div class="field"><label for="${name}">${label}</label>${control}${hint}<p class="err" data-err="${name}" role="alert"></p></div>`;
-function recent(types, title) {
-  const ms = db.S.moves.filter(m => types.includes(m.type)).slice(0, 12);
-  return `<h2>${title}</h2>${ms.length ? `<table class="list"><thead><tr><th scope="col">When</th><th scope="col">Item</th><th scope="col">Warehouse</th><th scope="col" class="num">Quantity</th></tr></thead><tbody>${ms.map(m => `<tr class="${m.voided ? 'void' : ''}" data-id="${m.id}">
-    <td class="muted s-left r2">${when(m.at)}</td><td class="s-left r1">${esc(getItem(m.itemId)?.name ?? m.name)}${m.voided ? ' (cancelled)' : ''}</td><td class="muted s-right r2">${esc(whName(m.wh))}</td><td class="num s-right r1 strike">${signed(m.qty)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing recorded yet.</p>'}`;
-}
-function moveForm(kind, itemId) {
-  const isIn = kind === 'receive';
+function movePanel(kind, itemId) {
+  const isIn = kind === 'receive', title = isIn ? 'Receive stock' : 'Issue stock';
   let item = getItem(itemId) ?? null;
-  main.innerHTML = `<div class="head"><div><h1>${isIn ? 'Receive stock' : 'Issue stock'}</h1><p>${isIn ? 'Record a delivery, or items that came back unused.' : 'Record items leaving a warehouse.'}</p></div></div>
-  <div class="split"><form novalidate>
-    ${isIn ? `<fieldset><legend>What is this?</legend><label class="radio"><input type="radio" name="kind" value="received" checked> Delivery from a supplier</label><label class="radio"><input type="radio" name="kind" value="returned"> Returned unused</label></fieldset>` : ''}
+  const d = openDialog('panel', `<div class="p-top"><div><h2>${title}</h2><p class="muted">${isIn ? 'Add a delivery or unused items to stock.' : 'Record items leaving a warehouse.'}</p></div><button class="btn small" type="button" data-close>Close</button></div>
+  <form class="p-body" novalidate>
+    ${isIn ? `<fieldset><legend>Where is it from?</legend><label class="radio"><input type="radio" name="kind" value="received" checked> A supplier</label><label class="radio"><input type="radio" name="kind" value="returned"> Returned unused</label></fieldset>` : ''}
     <div class="field"><label for="item">Item</label><div id="pick" data-for="item"></div><p class="err" data-err="item" role="alert"></p></div>
-    <div class="two">${field('wh', 'Warehouse', `<select class="in" name="wh" id="wh"></select>`)}
-    ${field('qty', 'Quantity', `<input class="in" name="qty" id="qty" inputmode="decimal" autocomplete="off">`)}</div>
-    <p class="hint" id="after" style="margin:-10px 0 14px" aria-live="polite"></p>
-    ${isIn ? `<div class="two" data-for-kind="received">${field('supplier', 'Supplier', `<select class="in" name="supplier" id="supplier">${options(db.S.suppliers, '', 'Choose a supplier')}</select>`)}${field('ref', 'Delivery note number', '<input class="in" name="ref" id="ref" maxlength="40" autocomplete="off">')}</div>
-      <div data-for-kind="returned" hidden>${field('place', 'Returned from', `<select class="in" name="place" id="place">${options(db.S.places, '', 'Choose a place')}</select>`)}</div>`
-    : `<div class="two">${field('place', 'Used at', `<select class="in" name="place" id="place">${options(db.S.places, '', 'Choose a place')}</select>`)}${field('person', 'Given to', '<input class="in" name="person" id="person" maxlength="60" autocomplete="off">')}</div>
-      ${field('note', 'Reason', '<input class="in" name="note" id="note" maxlength="120" autocomplete="off">')}`}
-    <button class="btn main" type="submit">${isIn ? 'Add to stock' : 'Issue stock'}</button>
-  </form><section id="recent"></section></div>`;
-  const form = $('form'), el = form.elements;
+    <div class="two">${field('wh', 'Warehouse', '<select class="in" name="wh" id="wh"></select>')}
+    ${field('qty', 'Quantity', '<input class="in" name="qty" id="qty" inputmode="decimal" autocomplete="off">')}</div>
+    <p class="after" id="after" aria-live="polite"></p>
+    ${isIn ? `<div data-for-kind="received">${field('supplier', 'Supplier', `<select class="in" name="supplier" id="supplier">${options(db.S.suppliers, '', 'Not set')}</select>`)}${field('ref', 'Delivery note number <span class="opt">optional</span>', '<input class="in" name="ref" id="ref" maxlength="40" autocomplete="off">')}</div>
+      <div data-for-kind="returned" hidden>${field('place', 'Returned from <span class="opt">optional</span>', `<select class="in" name="place" id="place">${options(db.S.places, '', 'Not set')}</select>`)}</div>`
+    : `${field('person', 'Given to', '<input class="in" name="person" id="person" maxlength="60" autocomplete="off">')}
+      ${field('place', 'Used at <span class="opt">optional</span>', `<select class="in" name="place" id="place">${options(db.S.places, '', 'Not set')}</select>`)}
+      ${field('note', 'Reason <span class="opt">optional</span>', '<input class="in" name="note" id="note" maxlength="120" autocomplete="off">')}`}
+    <button class="btn main wide-b" type="submit">${title}</button>
+  </form>`, title);
+  const form = $('form', d), el = form.elements;
   const mode = () => isIn ? el.kind.value : 'issued';
-  const drawRecent = () => { $('#recent').innerHTML = recent(isIn ? ['received', 'returned'] : ['issued'], isIn ? 'Latest deliveries and returns' : 'Latest issues'); };
   const fillWh = () => {
-    const keep = el.wh.value, list = W.filter(w => isIn || !item || (item.stock[w.id] ?? 0) > 0);
-    el.wh.innerHTML = options(list.map(w => [w.id, item ? `${w.name} (${fmt(item.stock[w.id] ?? 0)})` : w.name]), keep, list.length ? 'Choose a warehouse' : 'None in stock');
+    const list = W.filter(w => isIn || !item || (item.stock[w.id] ?? 0) > 0);
+    // Suggest the site with most stock when issuing, and the one with least when receiving.
+    const sites = item ? list.filter(w => w.id in item.stock).sort((a, b) => (item.stock[a.id] - item.stock[b.id]) * (isIn ? 1 : -1)) : [];
+    const pick = item ? (F.wh && sites.some(w => w.id === F.wh) ? F.wh : sites[0]?.id) : el.wh.value;
+    el.wh.innerHTML = options(list.map(w => [w.id, item ? `${w.name} (${fmt(item.stock[w.id] ?? 0)})` : w.name]), pick, pick ? '' : list.length ? 'Choose a warehouse' : 'None in stock');
   };
   const preview = () => {
-    const q = parseQty(el.qty.value), out = $('#after');
-    if (!item || !q || !el.wh.value) { out.textContent = item ? `Total now: ${fmt(total(item))} ${item.unit}` : ''; out.className = 'hint'; return; }
-    const have = item.stock[el.wh.value] ?? 0, next = round(total(item) + (isIn ? q : -q));
-    const short = !isIn && q > have, low = item.reorder && next < item.reorder;
-    out.className = 'hint ' + (short ? 'st-out' : low ? 'st-low' : '');
-    out.textContent = short ? `Only ${fmt(have)} ${item.unit} at ${whName(el.wh.value)}` : `Total after this: ${fmt(next)} ${item.unit}${low ? `, below the reorder level of ${fmt(item.reorder)}` : ''}`;
+    const q = parseQty(el.qty.value), out = $('#after', d); out.className = 'after';
+    if (!item) { out.textContent = ''; return; }
+    if (!q || !el.wh.value) { out.textContent = `${fmt(total(item))} ${item.unit} in stock now`; return; }
+    const have = item.stock[el.wh.value] ?? 0, next = round(total(item) + (isIn ? q : -q)), short = !isIn && q > have, low = item.reorder && next < item.reorder;
+    if (short) out.classList.add('st-out'); else if (low) out.classList.add('st-low');
+    out.textContent = short ? `Only ${fmt(have)} ${item.unit} at ${whName(el.wh.value)}` : `${fmt(total(item))} now, ${fmt(next)} ${item.unit} after this${low ? ` (reorder at ${fmt(item.reorder)})` : ''}`;
   };
-  const setItem = id => { item = getItem(id) ?? null; fillWh(); if (item && isIn && db.S.suppliers.includes(item.supplier)) el.supplier.value = item.supplier; if (item) setErr(form, 'item'); preview(); };
-  picker($('#pick'), itemId, setItem); setItem(itemId); drawRecent();
+  const setItem = id => { item = getItem(id) ?? null; fillWh(); if (item && isIn) el.supplier.value = db.S.suppliers.includes(item.supplier) ? item.supplier : ''; if (item) setErr(form, 'item'); preview(); };
+  picker($('#pick', d), itemId, id => { setItem(id); if (id) el.qty.focus(); }); setItem(itemId);
+  $(item ? '#qty' : '#item', d).focus();
   form.oninput = e => { if (e.target.name && $(`[data-err=${e.target.name}]`, form)) setErr(form, e.target.name); preview(); };
-  form.onchange = () => { if (isIn) $$('[data-for-kind]').forEach(b => { b.hidden = b.dataset.forKind !== mode(); }); preview(); };
+  form.onchange = () => { if (isIn) $$('[data-for-kind]', form).forEach(b => { b.hidden = b.dataset.forKind !== mode(); }); preview(); };
   form.onsubmit = e => {
     e.preventDefault();
     const type = mode(), q = parseQty(el.qty.value), wh = el.wh.value;
-    const need = (n, t) => setErr(form, n, el[n].value.trim() ? '' : t);
-    const bad = [setErr(form, 'item', item ? '' : 'Choose an item from the list.'), need('wh', 'Choose a warehouse.'),
+    const bad = [setErr(form, 'item', item ? '' : 'Choose an item from the list.'), setErr(form, 'wh', wh ? '' : 'Choose a warehouse.'),
       setErr(form, 'qty', !q ? 'Enter a number above 0.' : !isIn && wh && item && q > (item.stock[wh] ?? 0) ? `Only ${fmt(item.stock[wh] ?? 0)} available.` : ''),
-      ...(type === 'received' ? [need('supplier', 'Choose a supplier.'), need('ref', 'Enter the delivery note number.')] : [need('place', 'Choose a place.')]),
-      ...(type === 'issued' ? [need('person', 'Enter who took it.'), need('note', 'Enter a reason.')] : [])].filter(Boolean);
+      ...(isIn ? [] : [setErr(form, 'person', el.person.value.trim() ? '' : 'Enter who took it.')])].filter(Boolean);
     if (bad.length) return bad[0].focus();
     const extra = type === 'received' ? { supplier: el.supplier.value, ref: el.ref.value.trim() } : type === 'returned' ? { place: el.place.value } : { place: el.place.value, person: el.person.value.trim(), note: el.note.value.trim() };
     const m = db.addMove({ type, itemId: item.id, wh, qty: isIn ? q : -q, ...extra });
-    changed.add(item.id); storageNote();
-    toast(`${TYPES[type]} ${fmt(q)} ${item.unit} of ${item.name}`, 'Undo', () => { tryVoid(m.id); });
-    moveForm(kind); $('#item').focus();
-    if (!calm()) $$(`#recent tr[data-id="${m.id}"] td`).forEach(td => td.animate([{ backgroundColor: '#cfe0ff' }, { backgroundColor: 'transparent' }], { duration: 1800 }));
+    changed.add(item.id);
+    d.done = () => { refresh(); toast(`${TYPES[type]} ${fmt(q)} ${item.unit} of ${item.name}`, 'Undo', () => tryVoid(m.id)); };
+    d.close2();
   };
 }
 function tryVoid(id) {
@@ -347,8 +346,8 @@ function countView() {
   };
   function list() {
     const items = db.S.items.filter(i => C.wh in i.stock && (!C.cat || i.category === C.cat)).sort((a, b) => a.name.localeCompare(b.name));
-    form.innerHTML = items.length ? `<table class="list"><thead><tr><th scope="col">Item</th><th scope="col">Code</th><th scope="col">Last counted</th><th scope="col" class="num">System</th><th scope="col" class="num">Counted</th><th scope="col" class="num" style="width:120px">Difference</th></tr></thead><tbody>
-    ${items.map(i => { const k = `${i.id}|${C.wh}`; return `<tr data-id="${i.id}"><td class="s-left r1">${esc(i.name)}</td><td class="muted hide-s">${esc(i.code)}</td><td class="muted hide-s">${db.S.lastCounted[k] ? day(db.S.lastCounted[k]) : 'Never'}</td><td class="num s-left r2">${C.hide ? '<span class="muted">Hidden</span>' : `${fmt(i.stock[C.wh])} <span class="unit">${esc(i.unit)}</span>`}</td><td class="num s-right r1"><input class="in count-in" inputmode="decimal" autocomplete="off" aria-label="Counted quantity of ${esc(i.name)}" value="${esc(C.draft[k] ?? '')}"></td><td class="num muted s-right r2 df">${diff(i, C.draft[k] ?? '')}</td></tr>`; }).join('')}</tbody></table>
+    form.innerHTML = items.length ? `<table class="list"><thead><tr><th scope="col">Item</th><th scope="col">Last counted</th><th scope="col" class="num">System</th><th scope="col" class="num">Counted</th><th scope="col" class="num" style="width:120px">Difference</th></tr></thead><tbody>
+    ${items.map(i => { const k = `${i.id}|${C.wh}`; return `<tr data-id="${i.id}"><td class="s-left r1">${esc(i.name)}</td><td class="muted hide-s">${db.S.lastCounted[k] ? day(db.S.lastCounted[k]) : 'Never'}</td><td class="num s-left r2">${C.hide ? '<span class="muted">Hidden</span>' : `${fmt(i.stock[C.wh])} <span class="unit">${esc(i.unit)}</span>`}</td><td class="num s-right r1"><input class="in count-in" inputmode="decimal" autocomplete="off" aria-label="Counted quantity of ${esc(i.name)}" value="${esc(C.draft[k] ?? '')}"></td><td class="num muted s-right r2 df">${diff(i, C.draft[k] ?? '')}</td></tr>`; }).join('')}</tbody></table>
     <div class="savebar"><p id="c-sum" aria-live="polite"></p><button class="btn main" id="c-save">Save count</button></div>` : '<div class="empty"><strong>No items here</strong><p>Choose another category or warehouse.</p></div>';
     if (items.length) bar();
   }
@@ -367,18 +366,18 @@ function countView() {
 }
 
 /* ---------- Movements ---------- */
-const M = { q: '', type: '', wh: '', from: '', to: '', n: 100 };
-const detail = m => m.type === 'received' ? [m.supplier, m.ref].filter(Boolean).join(', ') : m.type === 'issued' ? `${m.place} to ${m.person}${m.note ? `, ${m.note.toLowerCase()}` : ''}` : m.type === 'returned' ? `From ${m.place}` : m.note ?? '';
+const M = { q: '', type: '', wh: '', days: '', n: 100 };
+const detail = m => m.type === 'received' ? [m.supplier, m.ref].filter(Boolean).join(', ') : m.type === 'issued' ? [`To ${m.person}`, m.place, m.note].filter(Boolean).join(', ') : m.type === 'returned' ? (m.place ? `From ${m.place}` : '') : m.note ?? '';
 function moveRows() {
-  const f = M.from ? new Date(M.from + 'T00:00').getTime() : 0, t = M.to ? new Date(M.to + 'T23:59:59').getTime() : Infinity, words = M.q.toLowerCase().split(/\s+/).filter(Boolean);
-  return db.S.moves.filter(m => (!M.type || m.type === M.type) && (!M.wh || m.wh === M.wh) && m.at >= f && m.at <= t && words.every(w => `${getItem(m.itemId)?.name ?? m.name} ${detail(m)} ${m.by}`.toLowerCase().includes(w)));
+  const f = M.days ? new Date().setHours(0, 0, 0, 0) - (M.days - 1) * DAY : 0, words = M.q.toLowerCase().split(/\s+/).filter(Boolean);
+  return db.S.moves.filter(m => (!M.type || m.type === M.type) && (!M.wh || m.wh === M.wh) && m.at >= f && words.every(w => `${getItem(m.itemId)?.name ?? m.name} ${detail(m)} ${m.by}`.toLowerCase().includes(w)));
 }
 function movesView() {
-  main.innerHTML = `<div class="head"><div><h1>Movements</h1><p id="m-count" aria-live="polite"></p></div><div class="row"><button class="btn" data-act="csv-moves">Download CSV</button></div></div>
+  main.innerHTML = `<div class="head"><div><h1>History</h1><p id="m-count" aria-live="polite"></p></div></div>
   <div class="tools"><input class="in search" id="m-q" type="search" placeholder="Search item, person, supplier or note" aria-label="Search movements" value="${esc(M.q)}">
   <select class="in" id="m-type" aria-label="Type">${options(Object.entries(TYPES), M.type, 'All types')}</select><select class="in" id="m-wh" aria-label="Warehouse">${options(whOptions, M.wh, 'All warehouses')}</select>
-  <input class="in" id="m-from" type="date" aria-label="From date" value="${M.from}"><input class="in" id="m-to" type="date" aria-label="To date" value="${M.to}"></div><div id="m-list"></div>`;
-  for (const k of ['q', 'type', 'wh', 'from', 'to']) $(`#m-${k}`).addEventListener('input', e => { M[k] = e.target.value; M.n = 100; drawMoves(); });
+  <select class="in" id="m-days" aria-label="Period">${options([['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']], M.days, 'Any time')}</select></div><div id="m-list"></div>`;
+  for (const k of ['q', 'type', 'wh', 'days']) $(`#m-${k}`).addEventListener('input', e => { M[k] = e.target.value; M.n = 100; drawMoves(); });
   $('#m-list').onclick = async e => {
     if (e.target.matches('[data-more]')) { M.n += 100; drawMoves(); }
     const id = e.target.dataset.void; if (!id) return;
@@ -390,9 +389,9 @@ function movesView() {
 function drawMoves() {
   const all = moveRows();
   $('#m-count').textContent = plural(all.length, 'entry', 'entries');
-  $('#m-list').innerHTML = all.length ? `<table class="list sticky"><thead><tr><th scope="col">When</th><th scope="col">Type</th><th scope="col">Item</th><th scope="col">Warehouse</th><th scope="col" class="num">Quantity</th><th scope="col">Details</th><th scope="col">By</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>
-  ${all.slice(0, M.n).map(m => { const i = getItem(m.itemId); return `<tr class="${m.voided ? 'void' : ''}"><td class="muted s-right r2">${when(m.at)}</td><td class="s-left r2">${TYPES[m.type]}${m.voided ? ' (cancelled)' : ''}</td><td class="s-left r1" style="font-weight:500">${esc(i?.name ?? m.name)}</td><td class="muted hide-s">${esc(whName(m.wh))}</td><td class="num s-right r1 strike">${signed(m.qty)} <span class="unit">${esc(i?.unit ?? m.unit)}</span></td><td class="muted s-left r3">${esc(detail(m))}</td><td class="muted hide-s">${esc(m.by)}</td><td class="num s-right r3">${i && !m.voided && m.type !== 'reversal' ? `<button class="link quiet" data-void="${m.id}" aria-label="Cancel entry: ${TYPES[m.type]} ${esc(i.name)}, ${when(m.at)}">Cancel</button>` : ''}</td></tr>`; }).join('')}</tbody></table>
-  ${all.length > M.n ? `<button class="btn more" data-more>Show ${Math.min(100, all.length - M.n)} more</button>` : ''}` : '<div class="empty"><strong>No movements match</strong><p><button class="link" data-act="clear">Clear search and filters</button></p></div>';
+  $('#m-list').innerHTML = all.length ? `<table class="list sticky"><thead><tr><th scope="col">When</th><th scope="col">Type</th><th scope="col">Item</th><th scope="col" class="num">Quantity</th><th scope="col">Details</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>
+  ${all.slice(0, M.n).map(m => { const i = getItem(m.itemId); return `<tr class="${m.voided ? 'void' : ''}"><td class="muted s-right r2 nw">${when(m.at)}</td><td class="s-left r2">${TYPES[m.type]}${m.voided ? ' (cancelled)' : ''}</td><td class="s-left r1"><span style="font-weight:500">${esc(i?.name ?? m.name)}</span><span class="under">${esc(whName(m.wh))}</span></td><td class="num s-right r1 strike">${signed(m.qty)} <span class="unit">${esc(i?.unit ?? m.unit)}</span></td><td class="muted s-left r3">${esc(detail(m) || '–')}<span class="under">Recorded by ${esc(m.by === 'You' ? 'you' : m.by)}</span></td><td class="num s-right r3">${i && !m.voided && m.type !== 'reversal' ? `<button class="link quiet" data-void="${m.id}" aria-label="Cancel entry: ${TYPES[m.type]} ${esc(i.name)}, ${when(m.at)}">Cancel</button>` : ''}</td></tr>`; }).join('')}</tbody></table>
+  ${all.length > M.n ? `<button class="btn more" data-more>Show ${Math.min(100, all.length - M.n)} more</button>` : ''}<p class="foot"><button class="link" data-act="csv-moves">Download this list as CSV</button></p>` : '<div class="empty"><strong>No movements match</strong><p><button class="link" data-act="clear">Clear search and filters</button></p></div>';
 }
 
 /* ---------- Weekly report ---------- */
@@ -416,7 +415,7 @@ function reportView() {
   main.innerHTML = `<div class="head"><div><h1>Weekly report</h1><p>${plural(n('issued'), 'issue')}, ${plural(n('received'), 'delivery', 'deliveries')} and ${plural(n('corrected'), 'count correction')} from ${day(r.start)} to ${day(r.end)}</p></div>
   <div class="row"><select class="in" id="r-back" aria-label="Period" style="width:auto">${options([['0', 'Last 7 days'], ['1', '1 week earlier'], ['2', '2 weeks earlier'], ['3', '3 weeks earlier']], String(back))}</select><button class="btn" data-act="copy-report">Copy as text</button><button class="btn" data-act="csv-report">Order list CSV</button></div></div>
   <section class="section"><h2>${r.order.length ? `${plural(r.order.length, 'item')} to order now` : 'Nothing to order'}</h2><p class="sub">Suggested quantity brings stock up to the reorder level plus 4 weeks of use. Use is the average of the last 4 weeks.</p>
-  ${r.order.length ? `<table class="list"><thead><tr><th scope="col">Item</th><th scope="col">Supplier</th><th scope="col" class="num">In stock</th><th scope="col" class="num">Reorder level</th><th scope="col" class="num">Use per week</th><th scope="col">Lasts</th><th scope="col" class="num">Order</th></tr></thead><tbody>${r.order.map(o => `<tr><td class="s-left r1" style="font-weight:500">${esc(o.i.name)}</td><td class="muted s-left r2">${esc(o.i.supplier || '–')}</td><td class="num hide-s ${o.have ? 'st-low' : 'st-out'}">${fmt(o.have)}</td><td class="num hide-s">${fmt(o.i.reorder)}</td><td class="num hide-s">${fmt(o.weekly)}</td><td class="s-right r2 ${o.left !== null && o.left < 1 ? 'st-out' : ''}">${leftText(o.left)}</td><td class="num tot s-right r1">${fmt(o.buy)} <span class="unit">${esc(o.i.unit)}</span></td></tr>`).join('')}</tbody></table>` : ''}</section>
+  ${r.order.length ? `<table class="list"><thead><tr><th scope="col">Item</th><th scope="col">Supplier</th><th scope="col" class="num">In stock</th><th scope="col" class="num">Use per week</th><th scope="col">Lasts</th><th scope="col" class="num">Order</th></tr></thead><tbody>${r.order.map(o => `<tr><td class="s-left r1" style="font-weight:500">${esc(o.i.name)}</td><td class="muted s-left r2">${esc(o.i.supplier || '–')}</td><td class="num hide-s ${o.have ? 'st-low' : 'st-out'}">${fmt(o.have)}</td><td class="num hide-s">${fmt(o.weekly)}</td><td class="s-right r2 ${o.left !== null && o.left < 1 ? 'st-out' : ''}">${leftText(o.left)}</td><td class="num tot s-right r1">${fmt(o.buy)} <span class="unit">${esc(o.i.unit)}</span></td></tr>`).join('')}</tbody></table>` : ''}</section>
   <div class="facts"><section class="section"><h2>Issues and deliveries by day</h2><div class="key" style="margin-top:6px"><span>Issues</span><span class="r">Deliveries</span></div>
   <div class="bars" role="img" aria-label="${r.days.map(d => `${d.a.toLocaleDateString('en-GB', { weekday: 'long' })}: ${d.out} issues, ${d.in} deliveries`).join('. ')}">${r.days.map(d => `<div title="${d.out} issues, ${d.in} deliveries"><i style="height:${d.out / max * 100}%"></i><i class="r" style="height:${d.in / max * 100}%"></i></div>`).join('')}</div>
   <div class="days" aria-hidden="true">${r.days.map(d => `<span>${d.a.toLocaleDateString('en-GB', { weekday: 'short' })}</span>`).join('')}</div></section>
@@ -433,10 +432,10 @@ function reportText() {
 let itemQ = '', itemTab = 'items';
 function itemsView() {
   const tabs = [['items', 'Items', db.S.items.length], ['suppliers', 'Suppliers', db.S.suppliers.length], ['places', 'Places', db.S.places.length]];
-  main.innerHTML = `<div class="head"><div><h1>Items</h1><p>The lists used in every form.</p></div>${itemTab === 'items' ? '<div class="row"><button class="btn" data-act="template">CSV template</button><button class="btn" data-act="import">Import CSV</button><button class="btn main" data-act="new-item">Add item</button></div>' : ''}</div>
+  main.innerHTML = `<div class="head"><div><h1>Items</h1><p>The lists used in every form.</p></div>${itemTab === 'items' ? '<div class="row"><button class="btn" data-act="import">Import CSV</button><button class="btn main" data-act="new-item">Add item</button></div>' : ''}</div>
   <div class="views" role="group" aria-label="List">${tabs.map(([k, l, n]) => `<button type="button" data-tab="${k}" aria-pressed="${itemTab === k}">${l}<b>${n}</b></button>`).join('')}</div>
   <input type="file" id="file" accept=".csv,text/csv" hidden>
-  ${itemTab === 'items' ? `<div class="tools"><input class="in search" id="i-q" type="search" placeholder="Search items" aria-label="Search items" value="${esc(itemQ)}"></div><div id="i-list"></div>`
+  ${itemTab === 'items' ? `<div class="tools"><input class="in search" id="i-q" type="search" placeholder="Search items" aria-label="Search items" value="${esc(itemQ)}"></div><div id="i-list"></div><p class="foot"><button class="link" data-act="template">Download a CSV template for importing</button></p>`
     : itemTab === 'suppliers' ? nameList('suppliers', 'Suppliers you receive stock from', 'supplier') : nameList('places', 'Places where stock is used', 'place')}`;
   $('.views').onclick = e => { const k = e.target.closest('[data-tab]')?.dataset.tab; if (k) { itemTab = k; itemsView(); $(`[data-tab=${k}]`).focus(); } };
   $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importCsv(f); };
@@ -444,7 +443,7 @@ function itemsView() {
   $('#i-q').oninput = e => { itemQ = e.target.value; draw(); };
   const draw = () => {
     const l = search(db.S.items, itemQ).sort((a, b) => a.name.localeCompare(b.name));
-    $('#i-list').innerHTML = l.length ? `<table class="list sticky"><thead><tr><th scope="col">Item</th><th scope="col">Code</th><th scope="col">Category</th><th scope="col">Unit</th><th scope="col" class="num">Reorder level</th><th scope="col">Supplier</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>${l.map(i => `<tr><td class="s-left r1" style="font-weight:500">${esc(i.name)}</td><td class="muted s-left r2">${esc(i.code)}</td><td class="muted hide-s">${esc(i.category)}</td><td class="muted hide-s">${esc(i.unit)}</td><td class="num hide-s">${fmt(i.reorder)}</td><td class="muted hide-s">${esc(i.supplier || '–')}</td><td class="num s-right r1"><button class="link" data-edit="${i.id}" aria-label="Edit ${esc(i.name)}">Edit</button> &nbsp; <button class="link" data-del="${i.id}" aria-label="Delete ${esc(i.name)}">Delete</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty"><strong>No items match</strong><p>Try another word, or add a new item.</p></div>';
+    $('#i-list').innerHTML = l.length ? `<table class="list sticky"><thead><tr><th scope="col">Item</th><th scope="col">Code</th><th scope="col">Category</th><th scope="col" class="num">Reorder level</th><th scope="col">Supplier</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>${l.map(i => `<tr><td class="s-left r1" style="font-weight:500">${esc(i.name)}</td><td class="muted s-left r2">${esc(i.code)}</td><td class="muted hide-s">${esc(i.category)}</td><td class="num hide-s">${fmt(i.reorder)} <span class="unit">${esc(i.unit)}</span></td><td class="muted hide-s">${esc(i.supplier || '–')}</td><td class="num s-right r1"><button class="link" data-edit="${i.id}" aria-label="Edit ${esc(i.name)}">Edit</button> &nbsp; <button class="link" data-del="${i.id}" aria-label="Delete ${esc(i.name)}">Delete</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty"><strong>No items match</strong><p>Try another word, or add a new item.</p></div>';
   };
   $('#i-list').onclick = async e => {
     if (e.target.dataset.edit) return itemForm(e.target.dataset.edit);
@@ -530,13 +529,9 @@ async function importCsv(file) {
 }
 
 /* ---------- Navigation ---------- */
-const ROUTES = { stock: ['Stock', stockView], receive: ['Receive', p => moveForm('receive', p.get('item'))], issue: ['Issue', p => moveForm('issue', p.get('item'))], count: ['Count', countView], movements: ['Movements', movesView], report: ['Weekly report', reportView], items: ['Items', itemsView] };
+const ROUTES = { stock: ['Stock', stockView], count: ['Count', countView], report: ['Weekly report', reportView], movements: ['History', movesView], items: ['Items', itemsView] };
 $('#tabs').innerHTML = Object.entries(ROUTES).map(([k, [l]]) => `<a href="#/${k}" data-r="${k}">${l}</a>`).join('') + '<span class="bar"></span>';
-const MAIN4 = ['stock', 'receive', 'issue', 'count'], REST = ['movements', 'report', 'items'];
-$('#bottom').innerHTML = MAIN4.map(k => `<a href="#/${k}" data-r="${k}">${ROUTES[k][0]}</a>`).join('') + `<button type="button" id="more" aria-expanded="false" aria-controls="menu">More</button><div class="menu" id="menu" hidden>${REST.map(k => `<a href="#/${k}" data-r="${k}">${ROUTES[k][0]}</a>`).join('')}</div>`;
-const menu = open => { $('#menu').hidden = !open; $('#more').setAttribute('aria-expanded', open); };
-$('#more').onclick = () => menu($('#menu').hidden);
-document.addEventListener('click', e => { if (!e.target.closest('#more')) menu(false); });
+$('#bottom').innerHTML = Object.entries(ROUTES).map(([k, [l]]) => `<a href="#/${k}" data-r="${k}">${l.replace('Weekly report', 'Report')}</a>`).join('');
 let current;
 function parse() { const [r, p] = location.hash.replace(/^#\/?/, '').split('?'); return [ROUTES[r] ? r : 'stock', new URLSearchParams(p)]; }
 function moveBar() { const a = $('#tabs [aria-current]'); if (a?.offsetWidth) $('#tabs .bar').style.transform = `translateX(${a.offsetLeft}px) scaleX(${a.offsetWidth})`; }
@@ -544,29 +539,29 @@ function storageNote() { if (!db.storageOk && !$('.warn')) main.insertAdjacentHT
 function refresh() { const [r, p] = parse(); r === 'stock' && $('.stock-t') ? drawStock() : ROUTES[r][1](p); storageNote(); }
 function go(first) {
   if (location.hash === '#main') return;
-  const [r, p] = parse(); menu(false);
+  const [r, p] = parse(), form = location.hash.match(/^#\/(receive|issue)\b/)?.[1];
   $$('[data-r]').forEach(a => a.dataset.r === r ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  REST.includes(r) ? $('#more').setAttribute('aria-current', 'page') : $('#more').removeAttribute('aria-current');
   moveBar();
   ROUTES[r][1](p); storageNote();
   document.title = r === 'stock' ? 'Store Inventory – stock levels, counts and weekly report' : `${ROUTES[r][0]} – Store Inventory`;
   if (!first) { scrollTo(0, 0); main.focus({ preventScroll: true }); if (r !== current && !calm()) main.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' }); }
   current = r;
+  if (form) { history.replaceState(null, '', '#/stock'); movePanel(form, p.get('item')); }
 }
 const ACT = {
+  receive() { movePanel('receive'); }, issue() { movePanel('issue'); },
   async reset() { if (await ask('Reset demo data?', 'Everything you changed in this browser is replaced with the original sample data.', 'Reset')) { db.reset(); C.draft = {}; changed.clear(); clearFilters(); refresh(); if ($('.stock-t')) stockView(); toast('Demo data reset'); } },
   clear() { clearFilters(); ROUTES[parse()[0]][1](parse()[1]); $('.search')?.focus(); },
-  'csv-stock'() { download(`stock-${today()}.csv`, [['Item', 'Code', 'Category', 'Unit', 'Supplier', ...W.map(w => w.name), 'Total', 'Reorder level', 'Status'], ...stockRows().list.map(i => [i.name, i.code, i.category, i.unit, i.supplier, ...W.map(w => i.stock[w.id] ?? ''), total(i), i.reorder, statusText[status(i)]])]); },
+  'csv-stock'() { download(`stock-${today()}.csv`, [['Item', 'Code', 'Category', 'Unit', 'Supplier', ...W.map(w => w.name), 'Total', 'Reorder at', 'Status'], ...stockRows().list.map(i => [i.name, i.code, i.category, i.unit, i.supplier, ...W.map(w => i.stock[w.id] ?? ''), total(i), i.reorder, statusText[status(i)]])]); },
   'csv-moves'() { download(`movements-${today()}.csv`, [['Date', 'Type', 'Item', 'Warehouse', 'Quantity', 'Unit', 'Details', 'By', 'Cancelled'], ...moveRows().map(m => { const i = getItem(m.itemId) ?? m; return [ISO(m.at).slice(0, 16).replace('T', ' '), TYPES[m.type], i.name, whName(m.wh), m.qty, i.unit, detail(m), m.by, m.voided ? 'Yes' : '']; })]); },
   'csv-report'() { download(`order-list-${today()}.csv`, [['Item', 'Code', 'Supplier', 'In stock', 'Reorder level', 'Use per week', 'Order quantity', 'Unit'], ...reportData().order.map(o => [o.i.name, o.i.code, o.i.supplier, o.have, o.i.reorder, o.weekly, o.buy, o.i.unit])]); },
   async 'copy-report'() { const text = reportText(); try { await navigator.clipboard.writeText(text); toast('Report copied'); } catch { openDialog('box', `<h2>Copy this text</h2><textarea class="in" style="height:300px;padding:10px" readonly aria-label="Report text">${esc(text)}</textarea><div class="acts"><button class="btn main" data-close>Close</button></div>`, 'Copy this text'); } },
   template() { download('items-template.csv', [HEAD, ['Oven cloths', 'Kitchen', 'pieces', 30, db.S.suppliers[0] ?? '', 20, 15, 10]]); },
   import() { $('#file').click(); }, 'new-item'() { itemForm(); },
 };
-function clearFilters() { Object.assign(F, { view: 'all', q: '', wh: '', cat: '', sort: 'status', dir: 1 }); Object.assign(M, { q: '', type: '', wh: '', from: '', to: '', n: 100 }); itemQ = ''; }
+function clearFilters() { Object.assign(F, { view: 'all', q: '', wh: '', cat: '', sort: 'status', dir: 1 }); Object.assign(M, { q: '', type: '', wh: '', days: '', n: 100 }); itemQ = ''; }
 document.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) ACT[a.dataset.act](); });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') menu(false);
   if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.target.closest('input,select,textarea,dialog')) { const s = $('.search'); if (s) { e.preventDefault(); s.focus(); } }
 });
 $('.skip').onclick = e => { e.preventDefault(); main.focus(); };

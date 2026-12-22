@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Store Inventory – stock levels, counts and weekly report</title>
+<meta name="description" content="A stock tool for a small warehouse team. See what is running low, record deliveries and issues, count stock and get a weekly order list. Demo with sample data.">
+<meta name="theme-color" content="#ffffff">
+<link rel="canonical" href="https://ishandogra101-ship-it.github.io/store-inventory/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Store Inventory">
+<meta property="og:description" content="See what is running low, record deliveries and issues, count stock and get a weekly order list. Demo with sample data.">
+<meta property="og:url" content="https://ishandogra101-ship-it.github.io/store-inventory/">
+<meta property="og:image" content="https://ishandogra101-ship-it.github.io/store-inventory/assets/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Stock table showing items, quantities in three warehouses and which ones need ordering">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#/stock">Store Inventory</a>
+    <nav class="tabs" id="tabs" aria-label="Screens"></nav>
+    <p class="demo">Demo with sample data <button type="button" class="link" data-act="reset">Reset demo data</button></p>
+  </div>
+</header>
+<main id="main" tabindex="-1"><p class="boot" id="boot">Loading stock…</p>
+<noscript><p class="boot">This page needs JavaScript to show the stock list. Please turn it on and reload.</p></noscript></main>
+<nav class="bottom" id="bottom" aria-label="Screens"></nav>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script>
+addEventListener('error',function(){var b=document.getElementById('boot');if(b)b.textContent='The stock list could not be loaded. Please reload the page.';},true);
+</script>
+<script type="module" src="js/app.js?v=2"></script>
+</body>
+</html>
